@@ -37,5 +37,5 @@ fmt:
 .PHONY: lint
 lint:
 	@$(CONTAINER_ENGINE) --config=$(DOCKER_CONF) run --rm -w app -v "$(PWD):/app:z" --workdir=/app \
-		quay.io/app-sre/golangci-lint:v2.3.0 \
+		docker.io/golangci/golangci-lint@sha256:67bf4b8b2d64faa4effe19cbda0c651c1c3b8099ea26ec2e09bc20a383d2daa4 \
 		golangci-lint run
