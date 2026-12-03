@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/app-sre/aus-cli/pkg/output"
 	sdk "github.com/openshift-online/ocm-sdk-go"
@@ -32,8 +33,10 @@ import (
 // OCM reports the applicable, unacknowledged gates in the validation error details.
 func MissingVersionGates(cluster *csv1.Cluster, version string, connection *sdk.Connection) ([]*csv1.VersionGate, error) {
 	if cluster.Hypershift().Enabled() {
+		// OCM requires a future next_run for manual control-plane policies, even in dry runs.
 		policy, err := csv1.NewControlPlaneUpgradePolicy().
-			UpgradeType("ControlPlane").ScheduleType("manual").Version(version).Build()
+			UpgradeType("ControlPlane").ScheduleType("manual").Version(version).
+			NextRun(time.Now().UTC().Add(time.Hour)).Build()
 		if err != nil {
 			return nil, err
 		}

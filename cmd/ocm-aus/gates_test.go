@@ -44,7 +44,7 @@ func TestGetGatesListsOnlyApplicableGatesAcrossClouds(t *testing.T) {
 				{"id":"gcp-cluster","name":"gcp-cluster","cloud_provider":{"id":"gcp"},
 				 "version":{"raw_id":"4.19.55","available_upgrades":["4.20.18"]}},
 				{"id":"aws-cluster","name":"aws-cluster","cloud_provider":{"id":"aws"},"aws":{"sts":{"enabled":true}},
-				 "version":{"raw_id":"4.19.55","available_upgrades":["4.20.18"]}}
+				 "hypershift":{"enabled":true},"version":{"raw_id":"4.19.55","available_upgrades":["4.20.46"]}}
 			]}`)
 		case "GET /api/accounts_mgmt/v1/organizations/test-org":
 			_, _ = fmt.Fprint(w, `{"id":"test-org","name":"Test Organization"}`)
@@ -58,9 +58,22 @@ func TestGetGatesListsOnlyApplicableGatesAcrossClouds(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"id":"400","reason":"missing gate agreements","details":[
 				{"kind":"VersionGate","id":%q,"version_raw_id_prefix":"4.20","description":"Update WIF configuration"}
 			]}`, wifGateID)
-		case "POST /api/clusters_mgmt/v1/clusters/aws-cluster/upgrade_policies":
+		case "POST /api/clusters_mgmt/v1/clusters/aws-cluster/control_plane/upgrade_policies":
 			if r.URL.Query().Get("dryRun") != "true" {
-				t.Error("AWS upgrade validation must use dryRun=true")
+				t.Error("hosted control plane upgrade validation must use dryRun=true")
+			}
+			var policy struct {
+				NextRun time.Time `json:"next_run"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&policy); err != nil {
+				t.Errorf("decode hosted control plane upgrade policy: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if !policy.NextRun.After(time.Now()) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"id":"400","code":"CLUSTERS-MGMT-400","reason":"Missing mandatory field 'next_run' when setting manual upgrade policy"}`)
+				return
 			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
