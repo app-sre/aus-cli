@@ -91,19 +91,19 @@ func AckVersionGate(cluster *csv1.Cluster, gate *csv1.VersionGate, connection *s
 	}
 
 	output.Log(dryRun, "Apply agreement for gate %s to cluster %s\n", gate.ID(), cluster.Name())
-	if !dryRun {
-		response, err := connection.ClustersMgmt().V1().
-			Clusters().Cluster(cluster.ID()).
-			GateAgreements().
-			Add().
-			Body(agreement).
-			Send()
-		if err != nil {
-			return nil, err
-		}
-
-		return response.Body(), nil
-	} else {
+	if dryRun {
 		return agreement, nil
 	}
+	response, err := connection.ClustersMgmt().V1().Clusters().Cluster(cluster.ID()).
+		GateAgreements().Add().Body(agreement).Send()
+	if err != nil {
+		return nil, err
+	}
+	if status := response.Status(); status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("unexpected status %d acknowledging gate %s for cluster %s", status, gate.ID(), cluster.Name())
+	}
+	if created := response.Body(); created != nil {
+		return created, nil
+	}
+	return agreement, nil
 }

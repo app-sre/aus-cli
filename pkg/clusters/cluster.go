@@ -33,18 +33,6 @@ type ClusterInfo struct {
 	Policy       *policy.ClusterUpgradePolicy
 }
 
-func (c *ClusterInfo) STSEnabled() bool {
-	aws, ok := c.Cluster.GetAWS()
-	if !ok {
-		return false
-	}
-	sts, ok := aws.GetSTS()
-	if !ok {
-		return false
-	}
-	return sts.Enabled()
-}
-
 func SortClusters(clusters []*ClusterInfo) {
 	sort.Slice(clusters, func(i, j int) bool {
 		return clusters[i].Cluster.Name() < clusters[j].Cluster.Name()

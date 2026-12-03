@@ -79,11 +79,11 @@ func run(cmd *cobra.Command, argv []string) error {
 	}
 	clusters.SortClusters(clusterInfos)
 
-	blockedVersions, err := be.ListBlockedVersionExpressions(args.organizationId)
+	blockedVersions, err := be.ListBlockedVersionExpressions(organizationId)
 	if err != nil {
 		return err
 	}
-	organization, err := ocm.GetOrganization(args.organizationId, connection)
+	organization, err := ocm.GetOrganization(organizationId, connection)
 	if err != nil {
 		return err
 	}
@@ -100,9 +100,6 @@ func run(cmd *cobra.Command, argv []string) error {
 		w1.WriteString("Cluster Name\tCurrent Version\tGated version\tGate Description\tGate ID\tDocumentation\n")
 		w1.WriteString("------------\t---------------\t-------------\t----------------\t-------\t-------------\n")
 		for _, cluster := range clusterInfos {
-			if !cluster.STSEnabled() {
-				continue
-			}
 			missingAgreements, err := cluster.MissingGateAgreements("", connection)
 			if err != nil {
 				return err
@@ -112,12 +109,11 @@ func run(cmd *cobra.Command, argv []string) error {
 			}
 
 		}
-
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Print(description)
-	return nil
+	_, err = fmt.Fprint(cmd.OutOrStdout(), description)
+	return err
 }
