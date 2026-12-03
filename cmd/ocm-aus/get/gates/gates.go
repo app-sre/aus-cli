@@ -26,7 +26,6 @@ import (
 	"github.com/app-sre/aus-cli/pkg/clusters"
 	"github.com/app-sre/aus-cli/pkg/ocm"
 	"github.com/app-sre/aus-cli/pkg/output"
-	"github.com/app-sre/aus-cli/pkg/versions"
 )
 
 var args struct {
@@ -74,7 +73,7 @@ func run(cmd *cobra.Command, argv []string) error {
 			return err
 		}
 	}
-	clusterInfos, err := clusters.ClusterInfosForOrganization(organizationId, "", true, connection)
+	clusterInfos, err := clusters.ClusterInfosForOrganization(organizationId, "", connection)
 	if err != nil {
 		return err
 	}
@@ -84,17 +83,7 @@ func run(cmd *cobra.Command, argv []string) error {
 	if err != nil {
 		return err
 	}
-	blockedVersionExpressions, err := versions.ParsedBlockedVersionExpressions(blockedVersions)
-	if err != nil {
-		return err
-	}
-
 	organization, err := ocm.GetOrganization(args.organizationId, connection)
-	if err != nil {
-		return err
-	}
-
-	versionGates, err := ocm.GetVersionGates(connection)
 	if err != nil {
 		return err
 	}
@@ -114,7 +103,7 @@ func run(cmd *cobra.Command, argv []string) error {
 			if !cluster.STSEnabled() {
 				continue
 			}
-			missingAgreements, err := cluster.MissingGateAgreements(blockedVersionExpressions, versionGates)
+			missingAgreements, err := cluster.MissingGateAgreements("", connection)
 			if err != nil {
 				return err
 			}

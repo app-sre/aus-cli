@@ -22,7 +22,6 @@ import (
 
 	semver "github.com/Masterminds/semver/v3"
 	"github.com/app-sre/aus-cli/pkg/versions"
-	csv1 "github.com/openshift-online/ocm-sdk-go/clustersmgmt/v1"
 )
 
 func (c *ClusterInfo) blockedVersionExpressions() ([]*regexp.Regexp, error) {
@@ -56,64 +55,29 @@ func (c *ClusterInfo) AvailableUpgrades(considerBlockedVersions bool, additional
 	return upgrades
 }
 
-func (c *ClusterInfo) YStreamUpgrades(considerBlockedVersions bool, additionalBlockedVersions []*regexp.Regexp) []string {
-	var ystreamUpgrades = make(map[string]struct{})
-	currentVersion, _ := semver.NewVersion(c.Cluster.Version().RawID())
-	yStreamUpgradeCondition, _ := semver.NewConstraint(fmt.Sprintf(">= %d.%d", currentVersion.Major(), currentVersion.Minor()+1))
-	var upgrades = c.AvailableUpgrades(considerBlockedVersions, additionalBlockedVersions)
-	for _, version := range upgrades {
-		uv, _ := semver.NewVersion(version)
-		if yStreamUpgradeCondition.Check(uv) {
-			ystreamUpgrades[fmt.Sprintf("%d.%d", uv.Major(), uv.Minor())] = struct{}{}
+func (c *ClusterInfo) yStreamUpgradeTargets() (map[string]*semver.Version, error) {
+	targets := make(map[string]*semver.Version)
+	upgrades := c.Cluster.Version().AvailableUpgrades()
+	if len(upgrades) == 0 {
+		return targets, nil
+	}
+	currentVersion, err := semver.NewVersion(c.Cluster.Version().RawID())
+	if err != nil {
+		return nil, fmt.Errorf("cluster %s has an invalid OpenShift version: %w", c.Cluster.Name(), err)
+	}
+	for _, upgrade := range upgrades {
+		version, err := semver.NewVersion(upgrade)
+		if err != nil {
+			return nil, fmt.Errorf("cluster %s has an invalid upgrade target %q: %w", c.Cluster.Name(), upgrade, err)
 		}
-	}
-	var keys []string
-	for k := range ystreamUpgrades {
-		keys = append(keys, k)
-	}
-
-	return keys
-}
-
-func (c *ClusterInfo) MissingGateAgreements(additionalBlockedVersions []*regexp.Regexp, gates map[string][]*csv1.VersionGate) ([]*csv1.VersionGate, error) {
-	var missingGates []*csv1.VersionGate
-	for _, yStreamUpgrade := range c.YStreamUpgrades(true, additionalBlockedVersions) {
-		yStreamGates, ok := gates[yStreamUpgrade]
-		if !ok {
+		if version.Prerelease() != "" || version.LessThan(currentVersion) ||
+			(version.Major() == currentVersion.Major() && version.Minor() == currentVersion.Minor()) {
 			continue
 		}
-		for _, yStreamGate := range yStreamGates {
-			if yStreamGate.STSOnly() && !c.STSEnabled() {
-				continue
-			}
-
-			var missing = true
-			if c.VersionGateAgreements != nil {
-				for _, agreement := range *c.VersionGateAgreements {
-					if agreement.VersionGate().ID() == yStreamGate.ID() {
-						missing = false
-						break
-					}
-				}
-			}
-			if missing {
-				missingGates = append(missingGates, yStreamGate)
-			}
+		stream := fmt.Sprintf("%d.%d", version.Major(), version.Minor())
+		if target := targets[stream]; target == nil || version.GreaterThan(target) {
+			targets[stream] = version
 		}
 	}
-	return missingGates, nil
-}
-
-func (c *ClusterInfo) YStreamsWithMissingSTSGateAgreements(additionalBlockedVersions []*regexp.Regexp, gates map[string][]*csv1.VersionGate) ([]string, error) {
-	missingGates, err := c.MissingGateAgreements(additionalBlockedVersions, gates)
-	if err != nil {
-		return nil, err
-	}
-
-	ystreams := make([]string, 0)
-	for _, missingGate := range missingGates {
-		yStream, _ := semver.NewVersion(missingGate.VersionRawIDPrefix())
-		ystreams = append(ystreams, fmt.Sprintf("%d.%d", yStream.Major(), yStream.Minor()))
-	}
-	return ystreams, nil
+	return targets, nil
 }

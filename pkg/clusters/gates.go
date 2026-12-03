@@ -17,29 +17,62 @@ limitations under the License.
 package clusters
 
 import (
+	"fmt"
+	"maps"
+	"slices"
+
 	"github.com/app-sre/aus-cli/pkg/ocm"
 	sdk "github.com/openshift-online/ocm-sdk-go"
 	csv1 "github.com/openshift-online/ocm-sdk-go/clustersmgmt/v1"
 )
 
-func AckAllGatesForYStream(cluster *ClusterInfo, yStream string, connection *sdk.Connection, dryRun bool) ([]*csv1.VersionGateAgreement, error) {
-	agreements := []*csv1.VersionGateAgreement{}
-	gates, err := ocm.GetVersionGates(connection)
+// MissingGateAgreements checks the latest available patch in each eligible minor
+// stream, or just the requested stream when one is specified.
+func (c *ClusterInfo) MissingGateAgreements(yStream string, connection *sdk.Connection) ([]*csv1.VersionGate, error) {
+	targets, err := c.yStreamUpgradeTargets()
 	if err != nil {
 		return nil, err
 	}
-	unackedGates, err := cluster.MissingGateAgreements(nil, gates)
+
+	var missing []*csv1.VersionGate
+	seen := make(map[string]bool)
+	for _, stream := range slices.Sorted(maps.Keys(targets)) {
+		if yStream != "" && stream != yStream {
+			continue
+		}
+		target := targets[stream].Original()
+		gates, err := ocm.MissingVersionGates(c.Cluster, target, connection)
+		if err != nil {
+			return nil, fmt.Errorf("check upgrade to %s for cluster %s: %w", target, c.Cluster.Name(), err)
+		}
+		for _, gate := range gates {
+			if prefix := gate.VersionRawIDPrefix(); yStream != "" && prefix != "" && prefix != yStream {
+				continue
+			}
+			if !seen[gate.ID()] {
+				seen[gate.ID()] = true
+				missing = append(missing, gate)
+			}
+		}
+	}
+	return missing, nil
+}
+
+func AckAllGatesForYStream(cluster *ClusterInfo, yStream string, connection *sdk.Connection, dryRun bool) ([]*csv1.VersionGateAgreement, error) {
+	agreements := []*csv1.VersionGateAgreement{}
+	if yStream == "" {
+		return agreements, nil
+	}
+	unackedGates, err := cluster.MissingGateAgreements(yStream, connection)
 	if err != nil {
 		return nil, err
 	}
 	for _, gate := range unackedGates {
-		if gate.VersionRawIDPrefix() == yStream {
-			agreement, err := ocm.AckVersionGate(cluster.Cluster, gate, connection, dryRun)
-			if err != nil {
-				return nil, err
-			}
-			agreements = append(agreements, agreement)
+		agreement, err := ocm.AckVersionGate(cluster.Cluster, gate, connection, dryRun)
+		if err != nil {
+			return nil, err
 		}
+		agreements = append(agreements, agreement)
 	}
 	return agreements, nil
 }

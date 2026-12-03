@@ -17,42 +17,74 @@ limitations under the License.
 package ocm
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+
 	"github.com/app-sre/aus-cli/pkg/output"
 	sdk "github.com/openshift-online/ocm-sdk-go"
 	csv1 "github.com/openshift-online/ocm-sdk-go/clustersmgmt/v1"
+	ocmerrors "github.com/openshift-online/ocm-sdk-go/errors"
 )
 
-func GetVersionGates(connection *sdk.Connection) (map[string][]*csv1.VersionGate, error) {
-	gates, err := connection.ClustersMgmt().V1().VersionGates().List().Send()
+// MissingVersionGates asks OCM to validate the upgrade without scheduling it.
+// OCM reports the applicable, unacknowledged gates in the validation error details.
+func MissingVersionGates(cluster *csv1.Cluster, version string, connection *sdk.Connection) ([]*csv1.VersionGate, error) {
+	if cluster.Hypershift().Enabled() {
+		policy, err := csv1.NewControlPlaneUpgradePolicy().
+			UpgradeType("ControlPlane").ScheduleType("manual").Version(version).Build()
+		if err != nil {
+			return nil, err
+		}
+		response, err := connection.ClustersMgmt().V1().Clusters().Cluster(cluster.ID()).
+			ControlPlane().UpgradePolicies().Add().Parameter("dryRun", true).Body(policy).Send()
+		return gatesFromValidation(response.Status(), err)
+	}
+
+	policy, err := csv1.NewUpgradePolicy().ScheduleType("manual").Version(version).Build()
 	if err != nil {
 		return nil, err
 	}
-	gates_map := make(map[string][]*csv1.VersionGate)
-	for _, gate := range gates.Items().Slice() {
-		prefix := gate.VersionRawIDPrefix()
-		if _, ok := gates_map[prefix]; !ok {
-			gates_map[prefix] = []*csv1.VersionGate{}
-		}
-		gates_map[prefix] = append(gates_map[prefix], gate)
-	}
-	return gates_map, nil
+	response, err := connection.ClustersMgmt().V1().Clusters().Cluster(cluster.ID()).
+		UpgradePolicies().Add().Parameter("dryRun", true).Body(policy).Send()
+	return gatesFromValidation(response.Status(), err)
 }
 
-func GetVersionGateAgreements(clusterId string, connection *sdk.Connection) (map[string]*csv1.VersionGateAgreement, error) {
-	agreements, err := connection.ClustersMgmt().V1().Clusters().Cluster(clusterId).GateAgreements().List().Send()
-	if err != nil {
+func gatesFromValidation(status int, err error) ([]*csv1.VersionGate, error) {
+	if err == nil {
+		if status < http.StatusOK || status >= http.StatusMultipleChoices {
+			return nil, fmt.Errorf("unexpected upgrade validation status %d", status)
+		}
+		return nil, nil
+	}
+	var apiError *ocmerrors.Error
+	if status != http.StatusBadRequest || !errors.As(err, &apiError) {
 		return nil, err
 	}
-	agreements_map := make(map[string]*csv1.VersionGateAgreement)
-	for _, agreement := range agreements.Items().Slice() {
-		agreements_map[agreement.ID()] = agreement
+	details, ok := apiError.GetDetails()
+	if !ok {
+		return nil, err
 	}
-	return agreements_map, nil
+	data, marshalErr := json.Marshal(details)
+	if marshalErr != nil {
+		return nil, err
+	}
+	gates, decodeErr := csv1.UnmarshalVersionGateList(data)
+	if decodeErr != nil || len(gates) == 0 {
+		return nil, err
+	}
+	for _, gate := range gates {
+		if gate.ID() == "" {
+			return nil, err
+		}
+	}
+	return gates, nil
 }
 
 func AckVersionGate(cluster *csv1.Cluster, gate *csv1.VersionGate, connection *sdk.Connection, dryRun bool) (*csv1.VersionGateAgreement, error) {
 	agreement, err := csv1.NewVersionGateAgreement().
-		VersionGate(csv1.NewVersionGate().Copy(gate)).
+		VersionGate(csv1.NewVersionGate().ID(gate.ID())).
 		Build()
 	if err != nil {
 		return nil, err

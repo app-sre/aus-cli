@@ -17,6 +17,7 @@ limitations under the License.
 package clusters
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/app-sre/aus-cli/pkg/ocm"
@@ -27,10 +28,9 @@ import (
 )
 
 type ClusterInfo struct {
-	Subscription          *amv1.Subscription
-	Cluster               *csv1.Cluster
-	VersionGateAgreements *map[string]*csv1.VersionGateAgreement
-	Policy                *policy.ClusterUpgradePolicy
+	Subscription *amv1.Subscription
+	Cluster      *csv1.Cluster
+	Policy       *policy.ClusterUpgradePolicy
 }
 
 func (c *ClusterInfo) STSEnabled() bool {
@@ -56,17 +56,13 @@ func GetClusterInfoByName(organizationID string, clusterName string, connection 
 	if err != nil {
 		return nil, err
 	}
-	agreements, err := ocm.GetVersionGateAgreements(cluster.ID(), connection)
-	if err != nil {
-		return nil, err
+	if cluster == nil {
+		return nil, fmt.Errorf("cluster %q was not found or is not ready", clusterName)
 	}
-	return &ClusterInfo{
-		Cluster:               cluster,
-		VersionGateAgreements: &agreements,
-	}, nil
+	return &ClusterInfo{Cluster: cluster}, nil
 }
 
-func ClusterInfosForOrganization(organizationId string, subscriptionSearchQuery string, withAgreements bool, connection *sdk.Connection) ([]*ClusterInfo, error) {
+func ClusterInfosForOrganization(organizationId string, subscriptionSearchQuery string, connection *sdk.Connection) ([]*ClusterInfo, error) {
 	subscriptions, err := ocm.SubscriptionsForOrganization(organizationId, subscriptionSearchQuery, connection)
 	if err != nil {
 		return nil, err
@@ -82,20 +78,11 @@ func ClusterInfosForOrganization(organizationId string, subscriptionSearchQuery 
 		if clusterInfo == nil {
 			continue
 		}
-		var agreements *map[string]*csv1.VersionGateAgreement
-		if withAgreements {
-			agreements_map, err := ocm.GetVersionGateAgreements(subscription.ClusterID(), connection)
-			if err != nil {
-				return nil, err
-			}
-			agreements = &agreements_map
-		}
 		clusterInfos = append(
 			clusterInfos,
 			&ClusterInfo{
-				Subscription:          subscription,
-				Cluster:               clusterInfo,
-				VersionGateAgreements: agreements,
+				Subscription: subscription,
+				Cluster:      clusterInfo,
 			},
 		)
 	}
