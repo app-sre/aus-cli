@@ -18,6 +18,8 @@ metadata:
   namespace: app-sre-tenant
 
 spec:
+  taskRunTemplate:
+    serviceAccountName: build-pipeline-aus-cli-main
   params:
   - name: git-url
     value: '{{source_url}}'
