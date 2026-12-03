@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,16 +34,28 @@ import (
 )
 
 func TestGetGatesListsOnlyApplicableGatesAcrossClouds(t *testing.T) {
-	const wifGateID = "a6b938ad-f0b5-11f0-a0b8-0a580a82028c"
+	const (
+		wifGateID = "a6b938ad-f0b5-11f0-a0b8-0a580a82028c"
+		condition = "gcp.authentication.wif_config_id != ''"
+	)
+	var conditionLookups atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/accounts_mgmt/v1/subscriptions":
 			_, _ = fmt.Fprint(w, `{"items":[{"id":"gcp-sub","cluster_id":"gcp-cluster"},{"id":"aws-sub","cluster_id":"aws-cluster"}]}`)
 		case "GET /api/clusters_mgmt/v1/clusters":
+			if r.URL.Query().Get("fields") == "id" {
+				conditionLookups.Add(1)
+				if want := "id in ('aws-cluster', 'gcp-cluster') and (" + condition + ")"; r.URL.Query().Get("search") != want {
+					t.Errorf("condition lookup did not batch eligible clusters: %s", r.URL)
+				}
+				_, _ = fmt.Fprint(w, `{"items":[{"id":"gcp-cluster"}]}`)
+				return
+			}
 			_, _ = fmt.Fprint(w, `{"items":[
 				{"id":"gcp-cluster","name":"gcp-cluster","cloud_provider":{"id":"gcp"},
-				 "version":{"raw_id":"4.19.55","available_upgrades":["4.20.18"]}},
+				 "version":{"raw_id":"4.19.55","available_upgrades":["4.20.18","4.21.44"]}},
 				{"id":"aws-cluster","name":"aws-cluster","cloud_provider":{"id":"aws"},"aws":{"sts":{"enabled":true}},
 				 "hypershift":{"enabled":true},"version":{"raw_id":"4.19.55","available_upgrades":["4.20.46"]}}
 			]}`)
@@ -50,32 +63,15 @@ func TestGetGatesListsOnlyApplicableGatesAcrossClouds(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"id":"test-org","name":"Test Organization"}`)
 		case "GET /api/accounts_mgmt/v1/organizations/test-org/labels":
 			_, _ = fmt.Fprint(w, `{"items":[]}`)
-		case "POST /api/clusters_mgmt/v1/clusters/gcp-cluster/upgrade_policies":
-			if r.URL.Query().Get("dryRun") != "true" {
-				t.Error("Google Cloud upgrade validation must use dryRun=true")
-			}
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprintf(w, `{"id":"400","reason":"missing gate agreements","details":[
-				{"kind":"VersionGate","id":%q,"version_raw_id_prefix":"4.20","description":"Update WIF configuration"}
-			]}`, wifGateID)
-		case "POST /api/clusters_mgmt/v1/clusters/aws-cluster/control_plane/upgrade_policies":
-			if r.URL.Query().Get("dryRun") != "true" {
-				t.Error("hosted control plane upgrade validation must use dryRun=true")
-			}
-			var policy struct {
-				NextRun time.Time `json:"next_run"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&policy); err != nil {
-				t.Errorf("decode hosted control plane upgrade policy: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			if !policy.NextRun.After(time.Now()) {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = fmt.Fprint(w, `{"id":"400","code":"CLUSTERS-MGMT-400","reason":"Missing mandatory field 'next_run' when setting manual upgrade policy"}`)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
+		case "GET /api/clusters_mgmt/v1/version_gates":
+			_, _ = fmt.Fprintf(w, `{"items":[
+				{"id":%q,"version_raw_id_prefix":"4.20","description":"Update WIF configuration","cluster_condition":%q},
+				{"id":"wif-4.21","version_raw_id_prefix":"4.21","cluster_condition":%q},
+				{"id":"gate-ocp","version_raw_id_prefix":"4.20"}
+			]}`, wifGateID, condition, condition)
+		case "GET /api/clusters_mgmt/v1/clusters/gcp-cluster/gate_agreements",
+			"GET /api/clusters_mgmt/v1/clusters/aws-cluster/gate_agreements":
+			_, _ = fmt.Fprint(w, `{"items":[{"id":"agreement-ocp","version_gate":{"id":"gate-ocp"}}]}`)
 		default:
 			t.Errorf("unexpected OCM request %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -105,10 +101,13 @@ func TestGetGatesListsOnlyApplicableGatesAcrossClouds(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
+	if got := conditionLookups.Load(); got != 1 {
+		t.Errorf("made %d lookups for the shared WIF condition, want 1", got)
+	}
 	if strings.Contains(output.String(), "aws-cluster") {
 		t.Errorf("AWS cluster has no pending gate, got output:\n%s", &output)
 	}
-	if !strings.Contains(output.String(), "gcp-cluster") || !strings.Contains(output.String(), wifGateID) {
-		t.Errorf("missing the Google Cloud WIF gate from output:\n%s", &output)
+	if !strings.Contains(output.String(), "gcp-cluster") || !strings.Contains(output.String(), wifGateID) || !strings.Contains(output.String(), "wif-4.21") {
+		t.Errorf("missing Google Cloud WIF gates from output:\n%s", &output)
 	}
 }

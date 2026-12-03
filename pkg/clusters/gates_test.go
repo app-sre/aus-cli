@@ -18,7 +18,6 @@ package clusters
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -35,117 +34,67 @@ func TestAckAllGatesForYStream(t *testing.T) {
 	const (
 		clusterPath   = "/api/clusters_mgmt/v1/clusters/test-cluster"
 		agreementPath = clusterPath + "/gate_agreements"
-		targetStream  = "4.20"
-		targetPatch   = "4.20.10"
-		ocpGateID     = "48cb649e-f0bc-11f0-a0b8-0a580a82028c"
-		wifGateID     = "a6b938ad-f0b5-11f0-a0b8-0a580a82028c"
-		majorStream   = "5.0"
-		majorPatch    = "5.0.10"
+		condition     = "gcp.authentication.wif_config_id != ''"
+		ocpGate       = "ocp-4.20"
+		wifGate       = "wif-4.20"
+		stsGate       = "sts-5.0"
 	)
-	gateResponse := func(gateID, prefix string) string {
-		return fmt.Sprintf(`{"kind":"Error","id":"400","code":"CLUSTERS-MGMT-400","reason":"missing gate agreements","details":[{"kind":"VersionGate","id":%q,"version_raw_id_prefix":%q}]}`, gateID, prefix)
-	}
 	tests := []struct {
-		name             string
-		cloudProvider    string
-		hcp              bool
-		dryRun           bool
-		stream           string
-		patch            string
-		validationStatus int
-		validationBody   string
-		writeStatus      int
-		wantGateID       string
-		wantWrites       int32
-		wantError        string
+		name                  string
+		stream                string
+		wif, sts, hcp, dryRun bool
+		agreedGate            string
+		wantGate              string
+		matchError            bool
+		writeError            bool
 	}{
-		{
-			name:          "AWS Classic acknowledges the OCP gate without selecting the WIF gate",
-			cloudProvider: "aws",
-			stream:        targetStream, patch: targetPatch, validationStatus: http.StatusBadRequest,
-			validationBody: gateResponse(ocpGateID, targetStream), wantGateID: ocpGateID, wantWrites: 1,
-		},
-		{
-			name:          "Google Cloud Classic acknowledges an applicable WIF gate",
-			cloudProvider: "gcp",
-			stream:        targetStream, patch: targetPatch, validationStatus: http.StatusBadRequest,
-			validationBody: gateResponse(wifGateID, targetStream), wantGateID: wifGateID, wantWrites: 1,
-		},
-		{
-			name:          "Google Cloud hosted control plane dry run reports a 5.0 gate",
-			cloudProvider: "gcp", hcp: true, dryRun: true,
-			stream: majorStream, patch: majorPatch, validationStatus: http.StatusBadRequest,
-			validationBody: gateResponse(wifGateID, majorStream), wantGateID: wifGateID,
-		},
-		{
-			name:          "hosted control plane acknowledges a 5.0 gate",
-			cloudProvider: "aws", hcp: true,
-			stream: majorStream, patch: majorPatch, validationStatus: http.StatusBadRequest,
-			validationBody: gateResponse(ocpGateID, majorStream), wantGateID: ocpGateID, wantWrites: 1,
-		},
-		{
-			name:   "later 4.2x minor has no pending gates",
-			stream: "4.29", patch: "4.29.3", validationStatus: http.StatusNoContent,
-		},
-		{
-			name:   "unavailable minor version performs no calls",
-			stream: "4.22",
-		},
-		{
-			name:   "validation error prevents gate writes",
-			stream: targetStream, patch: targetPatch, validationStatus: http.StatusBadRequest,
-			validationBody: `{"id":"400","reason":"upgrade not available","details":[{"version":"4.20.10"}]}`,
-			wantError:      "upgrade not available",
-		},
-		{
-			name:   "an empty acknowledgment error is still a failure",
-			stream: targetStream, patch: targetPatch, validationStatus: http.StatusBadRequest,
-			validationBody: gateResponse(ocpGateID, targetStream), wantGateID: ocpGateID,
-			wantWrites: 1, writeStatus: http.StatusForbidden, wantError: "unexpected status 403 acknowledging gate",
-		},
+		{name: "AWS does not acknowledge the WIF gate", stream: "4.20", wantGate: ocpGate},
+		{name: "Google Cloud acknowledges its WIF gate", stream: "4.20", wif: true, agreedGate: ocpGate, wantGate: wifGate},
+		{name: "hosted control plane dry run finds a 5.0 STS gate", stream: "5.0", sts: true, hcp: true, dryRun: true, wantGate: stsGate},
+		{name: "later 4.2x minor has no gates", stream: "4.29"},
+		{name: "unavailable minor version performs no calls", stream: "4.22"},
+		{name: "a condition lookup error stops before acknowledging anything", stream: "4.20", matchError: true},
+		{name: "an empty acknowledgment error is still a failure", stream: "4.20", wantGate: ocpGate, writeError: true},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			var validations, writes atomic.Int32
-			policyPath := clusterPath + "/upgrade_policies"
-			if test.hcp {
-				policyPath = clusterPath + "/control_plane/upgrade_policies"
-			}
+			var writes atomic.Int32
 			connection := mockGateConnection(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if r.Method != http.MethodPost {
-					t.Errorf("unexpected request %s %s", r.Method, r.URL)
-					w.WriteHeader(http.StatusMethodNotAllowed)
+				if test.stream == "4.22" {
+					t.Errorf("unexpected request for unavailable upgrade: %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				switch r.URL.Path {
-				case policyPath:
-					validations.Add(1)
-					var policy struct {
-						Version      string `json:"version"`
-						ScheduleType string `json:"schedule_type"`
-						UpgradeType  string `json:"upgrade_type"`
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/clusters_mgmt/v1/version_gates":
+					_, _ = fmt.Fprintf(w, `{"items":[
+						{"id":%q,"version_raw_id_prefix":"4.20","cluster_condition":%q},
+						{"id":%q,"version_raw_id_prefix":"4.20"},
+						{"id":%q,"version_raw_id_prefix":"5.0","sts_only":true,"cluster_condition":%q}
+					]}`, wifGate, condition, ocpGate, stsGate, condition)
+				case "GET /api/clusters_mgmt/v1/clusters":
+					if test.stream != "4.20" || r.URL.Query().Get("search") != "id in ('test-cluster') and ("+condition+")" {
+						t.Errorf("unexpected condition lookup: %s", r.URL)
 					}
-					if err := json.NewDecoder(r.Body).Decode(&policy); err != nil {
-						t.Errorf("decode validation request: %v", err)
-					}
-					if r.URL.Query().Get("dryRun") != "true" || policy.Version != test.patch || policy.ScheduleType != "manual" {
-						t.Errorf("unexpected validation request %s: %+v", r.URL, policy)
-					}
-					if test.hcp && policy.UpgradeType != "ControlPlane" {
-						t.Errorf("unexpected upgrade type %q", policy.UpgradeType)
-					}
-					if test.validationStatus == 0 {
-						t.Error("unexpected upgrade validation")
-						w.WriteHeader(http.StatusInternalServerError)
+					if test.matchError {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = fmt.Fprint(w, `{"id":"400","reason":"invalid gate condition"}`)
 						return
 					}
-					w.WriteHeader(test.validationStatus)
-					if test.validationBody != "" {
-						_, _ = fmt.Fprint(w, test.validationBody)
+					if test.wif {
+						_, _ = fmt.Fprint(w, `{"items":[{"id":"test-cluster"}]}`)
+					} else {
+						_, _ = fmt.Fprint(w, `{"items":[]}`)
 					}
-				case agreementPath:
+				case "GET " + agreementPath:
+					if test.agreedGate != "" {
+						_, _ = fmt.Fprintf(w, `{"items":[{"id":"old-agreement","version_gate":{"id":%q}}]}`, test.agreedGate)
+					} else {
+						_, _ = fmt.Fprint(w, `{"items":[]}`)
+					}
+				case "POST " + agreementPath:
 					writes.Add(1)
 					agreement, err := csv1.UnmarshalVersionGateAgreement(r.Body)
 					if err != nil {
@@ -153,50 +102,56 @@ func TestAckAllGatesForYStream(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					if agreement.VersionGate().ID() != test.wantGateID {
-						t.Errorf("unexpected gate acknowledgment for %q", agreement.VersionGate().ID())
-						w.WriteHeader(http.StatusBadRequest)
-						return
+					if agreement.VersionGate().ID() != test.wantGate {
+						t.Errorf("acknowledged gate %q, want %q", agreement.VersionGate().ID(), test.wantGate)
 					}
-					if test.writeStatus != 0 {
-						w.WriteHeader(test.writeStatus)
+					if test.writeError {
+						w.WriteHeader(http.StatusForbidden)
 						return
 					}
 					w.WriteHeader(http.StatusCreated)
-					_, _ = fmt.Fprintf(w, `{"version_gate":{"id":%q}}`, test.wantGateID)
+					_, _ = fmt.Fprintf(w, `{"version_gate":{"id":%q}}`, test.wantGate)
 				default:
-					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					t.Errorf("unexpected OCM request %s %s", r.Method, r.URL)
 					w.WriteHeader(http.StatusNotFound)
 				}
 			})
 			cluster, err := csv1.NewCluster().ID("test-cluster").Name("test-cluster").
-				CloudProvider(csv1.NewCloudProvider().ID(test.cloudProvider)).
+				AWS(csv1.NewAWS().STS(csv1.NewSTS().Enabled(test.sts))).
 				Hypershift(csv1.NewHypershift().Enabled(test.hcp)).
 				Version(csv1.NewVersion().RawID("4.19.12").
-					AvailableUpgrades("4.19.13", targetPatch, "4.20.9", "4.29.3", majorPatch, "5.0.9")).Build()
+					AvailableUpgrades("4.19.13", "4.20.9", "4.20.10", "4.29.3", "5.0.10")).Build()
 			if err != nil {
 				t.Fatal(err)
 			}
 			agreements, err := AckAllGatesForYStream(&ClusterInfo{Cluster: cluster}, test.stream, connection, test.dryRun)
-			if test.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), test.wantError) {
-					t.Errorf("expected error containing %q, got %v", test.wantError, err)
+			switch {
+			case test.matchError:
+				if err == nil || !strings.Contains(err.Error(), "invalid gate condition") {
+					t.Errorf("expected the condition lookup error, got %v", err)
 				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			if test.wantGateID != "" && test.wantError == "" {
-				if len(agreements) != 1 || agreements[0].VersionGate().ID() != test.wantGateID {
-					t.Errorf("expected one agreement for %s, got %v", test.wantGateID, agreements)
+			case test.writeError:
+				if err == nil || !strings.Contains(err.Error(), "unexpected status 403 acknowledging gate") {
+					t.Errorf("expected the acknowledgment error, got %v", err)
 				}
-			} else if len(agreements) != 0 {
-				t.Errorf("expected no agreements, got %v", agreements)
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
+				if test.wantGate != "" {
+					if len(agreements) != 1 || agreements[0].VersionGate().ID() != test.wantGate {
+						t.Errorf("expected one agreement for %s, got %v", test.wantGate, agreements)
+					}
+				} else if len(agreements) != 0 {
+					t.Errorf("expected no agreements, got %v", agreements)
+				}
 			}
-			if want := int32(1); test.validationStatus != 0 && validations.Load() != want {
-				t.Errorf("made %d validation requests, want %d", validations.Load(), want)
+			var wantWrites int32
+			if test.wantGate != "" && !test.dryRun {
+				wantWrites = 1
 			}
-			if writes.Load() != test.wantWrites {
-				t.Errorf("made %d gate agreement writes, want %d", writes.Load(), test.wantWrites)
+			if writes.Load() != wantWrites {
+				t.Errorf("made %d gate agreement writes, want %d", writes.Load(), wantWrites)
 			}
 		})
 	}

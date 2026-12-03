@@ -88,6 +88,11 @@ func run(cmd *cobra.Command, argv []string) error {
 		return err
 	}
 
+	pending, err := clusters.MissingGateAgreements(clusterInfos, "", connection)
+	if err != nil {
+		return err
+	}
+
 	// layout data
 	description, err := output.TabbedString(func(out io.Writer) error {
 		w := output.NewPrefixWriter(out, "")
@@ -100,14 +105,9 @@ func run(cmd *cobra.Command, argv []string) error {
 		w1.WriteString("Cluster Name\tCurrent Version\tGated version\tGate Description\tGate ID\tDocumentation\n")
 		w1.WriteString("------------\t---------------\t-------------\t----------------\t-------\t-------------\n")
 		for _, cluster := range clusterInfos {
-			missingAgreements, err := cluster.MissingGateAgreements("", connection)
-			if err != nil {
-				return err
+			for _, gate := range pending[cluster.Cluster.ID()] {
+				w1.WriteString("%s\t%s\t%s\t%s\t%s\t%s\n", cluster.Cluster.Name(), cluster.Cluster.Version().RawID(), gate.VersionRawIDPrefix, gate.Description, gate.ID, gate.DocumentationURL)
 			}
-			for _, gate := range missingAgreements {
-				w1.WriteString("%s\t%s\t%s\t%s\t%s\t%s\n", cluster.Cluster.Name(), cluster.Cluster.Version().RawID(), gate.VersionRawIDPrefix(), gate.Description(), gate.ID(), gate.DocumentationURL())
-			}
-
 		}
 		return nil
 	})

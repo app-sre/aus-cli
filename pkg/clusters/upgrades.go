@@ -55,11 +55,11 @@ func (c *ClusterInfo) AvailableUpgrades(considerBlockedVersions bool, additional
 	return upgrades
 }
 
-func (c *ClusterInfo) yStreamUpgradeTargets() (map[string]*semver.Version, error) {
-	targets := make(map[string]*semver.Version)
+func (c *ClusterInfo) availableMinorUpgrades() (map[string]bool, error) {
+	streams := make(map[string]bool)
 	upgrades := c.Cluster.Version().AvailableUpgrades()
 	if len(upgrades) == 0 {
-		return targets, nil
+		return streams, nil
 	}
 	currentVersion, err := semver.NewVersion(c.Cluster.Version().RawID())
 	if err != nil {
@@ -74,10 +74,7 @@ func (c *ClusterInfo) yStreamUpgradeTargets() (map[string]*semver.Version, error
 			(version.Major() == currentVersion.Major() && version.Minor() == currentVersion.Minor()) {
 			continue
 		}
-		stream := fmt.Sprintf("%d.%d", version.Major(), version.Minor())
-		if target := targets[stream]; target == nil || version.GreaterThan(target) {
-			targets[stream] = version
-		}
+		streams[fmt.Sprintf("%d.%d", version.Major(), version.Minor())] = true
 	}
-	return targets, nil
+	return streams, nil
 }

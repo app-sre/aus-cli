@@ -18,42 +18,91 @@ package clusters
 
 import (
 	"fmt"
-	"maps"
-	"slices"
 
 	"github.com/app-sre/aus-cli/pkg/ocm"
 	sdk "github.com/openshift-online/ocm-sdk-go"
 	csv1 "github.com/openshift-online/ocm-sdk-go/clustersmgmt/v1"
 )
 
-// MissingGateAgreements checks the latest available patch in each eligible minor
-// stream, or just the requested stream when one is specified.
-func (c *ClusterInfo) MissingGateAgreements(yStream string, connection *sdk.Connection) ([]*csv1.VersionGate, error) {
-	targets, err := c.yStreamUpgradeTargets()
+// MissingGateAgreements returns the applicable, unacknowledged gates by cluster ID.
+// An empty yStream checks every available minor upgrade.
+func MissingGateAgreements(clusters []*ClusterInfo, yStream string, connection *sdk.Connection) (map[string][]ocm.VersionGate, error) {
+	eligible := make(map[string][]*csv1.Cluster)
+	var clusterIDs []string
+	for _, info := range clusters {
+		streams, err := info.availableMinorUpgrades()
+		if err != nil {
+			return nil, err
+		}
+		if yStream != "" {
+			if !streams[yStream] {
+				continue
+			}
+			streams = map[string]bool{yStream: true}
+		}
+		if len(streams) == 0 {
+			continue
+		}
+		clusterIDs = append(clusterIDs, info.Cluster.ID())
+		for stream := range streams {
+			eligible[stream] = append(eligible[stream], info.Cluster)
+		}
+	}
+
+	missing := make(map[string][]ocm.VersionGate)
+	if len(eligible) == 0 {
+		return missing, nil
+	}
+	gates, err := ocm.GetVersionGates(connection)
 	if err != nil {
 		return nil, err
 	}
-
-	var missing []*csv1.VersionGate
-	seen := make(map[string]bool)
-	for _, stream := range slices.Sorted(maps.Keys(targets)) {
-		if yStream != "" && stream != yStream {
+	matches := make(map[string]map[string]bool)
+	for _, gate := range gates {
+		candidates := eligible[gate.VersionRawIDPrefix]
+		if len(candidates) == 0 {
 			continue
 		}
-		target := targets[stream].Original()
-		gates, err := ocm.MissingVersionGates(c.Cluster, target, connection)
-		if err != nil {
-			return nil, fmt.Errorf("check upgrade to %s for cluster %s: %w", target, c.Cluster.Name(), err)
+		var matchingIDs map[string]bool
+		// OCM ignores cluster_condition for STS-only gates.
+		if condition := gate.ClusterCondition; condition != "" && !gate.STSOnly {
+			matchingIDs = matches[condition]
+			if matchingIDs == nil {
+				matchingIDs, err = ocm.ClustersMatchingGateCondition(clusterIDs, condition, connection)
+				if err != nil {
+					return nil, fmt.Errorf("check applicability of gate %s: %w", gate.ID, err)
+				}
+				matches[condition] = matchingIDs
+			}
 		}
-		for _, gate := range gates {
-			if prefix := gate.VersionRawIDPrefix(); yStream != "" && prefix != "" && prefix != yStream {
+		for _, cluster := range candidates {
+			if gate.STSOnly && !cluster.AWS().STS().Enabled() {
 				continue
 			}
-			if !seen[gate.ID()] {
-				seen[gate.ID()] = true
-				missing = append(missing, gate)
+			if matchingIDs != nil && !matchingIDs[cluster.ID()] {
+				continue
+			}
+			missing[cluster.ID()] = append(missing[cluster.ID()], gate)
+		}
+	}
+
+	for _, info := range clusters {
+		id := info.Cluster.ID()
+		gates := missing[id]
+		if len(gates) == 0 {
+			continue
+		}
+		agreed, err := ocm.GetAgreedVersionGateIDs(id, connection)
+		if err != nil {
+			return nil, fmt.Errorf("get gate agreements for cluster %s: %w", info.Cluster.Name(), err)
+		}
+		pending := gates[:0]
+		for _, gate := range gates {
+			if !agreed[gate.ID] {
+				pending = append(pending, gate)
 			}
 		}
+		missing[id] = pending
 	}
 	return missing, nil
 }
@@ -63,11 +112,11 @@ func AckAllGatesForYStream(cluster *ClusterInfo, yStream string, connection *sdk
 	if yStream == "" {
 		return agreements, nil
 	}
-	unackedGates, err := cluster.MissingGateAgreements(yStream, connection)
+	pending, err := MissingGateAgreements([]*ClusterInfo{cluster}, yStream, connection)
 	if err != nil {
 		return nil, err
 	}
-	for _, gate := range unackedGates {
+	for _, gate := range pending[cluster.Cluster.ID()] {
 		agreement, err := ocm.AckVersionGate(cluster.Cluster, gate, connection, dryRun)
 		if err != nil {
 			return nil, err
