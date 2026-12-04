@@ -28,7 +28,7 @@ func newAusLabelKey(suffix string) string {
 }
 
 func getClusterInfos(organizationId string, subscriptionSearchQuery string, connection *sdk.Connection) ([]*clusters.ClusterInfo, error) {
-	clusterInfos, err := clusters.ClusterInfosForOrganization(organizationId, subscriptionSearchQuery, false, connection)
+	clusterInfos, err := clusters.ClusterInfosForOrganization(organizationId, subscriptionSearchQuery, connection)
 	if err != nil {
 		return nil, err
 	}

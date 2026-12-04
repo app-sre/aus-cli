@@ -17,61 +17,116 @@ limitations under the License.
 package ocm
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
 	"github.com/app-sre/aus-cli/pkg/output"
 	sdk "github.com/openshift-online/ocm-sdk-go"
 	csv1 "github.com/openshift-online/ocm-sdk-go/clustersmgmt/v1"
+	ocmerrors "github.com/openshift-online/ocm-sdk-go/errors"
 )
 
-func GetVersionGates(connection *sdk.Connection) (map[string][]*csv1.VersionGate, error) {
-	gates, err := connection.ClustersMgmt().V1().VersionGates().List().Send()
-	if err != nil {
-		return nil, err
-	}
-	gates_map := make(map[string][]*csv1.VersionGate)
-	for _, gate := range gates.Items().Slice() {
-		prefix := gate.VersionRawIDPrefix()
-		if _, ok := gates_map[prefix]; !ok {
-			gates_map[prefix] = []*csv1.VersionGate{}
+const versionGatePageSize = 100
+
+// VersionGate includes cluster_condition, which the pinned OCM SDK does not decode.
+type VersionGate struct {
+	ID                 string `json:"id"`
+	VersionRawIDPrefix string `json:"version_raw_id_prefix"`
+	Description        string `json:"description"`
+	DocumentationURL   string `json:"documentation_url"`
+	STSOnly            bool   `json:"sts_only"`
+	ClusterCondition   string `json:"cluster_condition"`
+}
+
+func GetVersionGates(connection *sdk.Connection) ([]VersionGate, error) {
+	var gates []VersionGate
+	for page := 1; ; page++ {
+		response, err := connection.Get().Path("/api/clusters_mgmt/v1/version_gates").
+			Parameter("page", page).Parameter("size", versionGatePageSize).Send()
+		if err != nil {
+			return nil, err
 		}
-		gates_map[prefix] = append(gates_map[prefix], gate)
+		if response.Status() != http.StatusOK {
+			apiError, err := ocmerrors.UnmarshalErrorStatus(response.Bytes(), response.Status())
+			if err != nil {
+				return nil, fmt.Errorf("list version gates returned HTTP %d: %w", response.Status(), err)
+			}
+			return nil, apiError
+		}
+		var result struct {
+			Items []VersionGate `json:"items"`
+		}
+		if err := json.Unmarshal(response.Bytes(), &result); err != nil {
+			return nil, fmt.Errorf("decode version gates: %w", err)
+		}
+		gates = append(gates, result.Items...)
+		if len(result.Items) < versionGatePageSize {
+			return gates, nil
+		}
 	}
-	return gates_map, nil
 }
 
-func GetVersionGateAgreements(clusterId string, connection *sdk.Connection) (map[string]*csv1.VersionGateAgreement, error) {
-	agreements, err := connection.ClustersMgmt().V1().Clusters().Cluster(clusterId).GateAgreements().List().Send()
-	if err != nil {
-		return nil, err
+func GetAgreedVersionGateIDs(clusterID string, connection *sdk.Connection) (map[string]bool, error) {
+	agreements := connection.ClustersMgmt().V1().Clusters().Cluster(clusterID).GateAgreements()
+	ids := make(map[string]bool)
+	for page := 1; ; page++ {
+		response, err := agreements.List().Page(page).Size(versionGatePageSize).Send()
+		if err != nil {
+			return nil, err
+		}
+		items := response.Items().Slice()
+		for _, agreement := range items {
+			ids[agreement.VersionGate().ID()] = true
+		}
+		if len(items) < versionGatePageSize {
+			return ids, nil
+		}
 	}
-	agreements_map := make(map[string]*csv1.VersionGateAgreement)
-	for _, agreement := range agreements.Items().Slice() {
-		agreements_map[agreement.ID()] = agreement
-	}
-	return agreements_map, nil
 }
 
-func AckVersionGate(cluster *csv1.Cluster, gate *csv1.VersionGate, connection *sdk.Connection, dryRun bool) (*csv1.VersionGateAgreement, error) {
+// ClustersMatchingGateCondition asks OCM to evaluate the catalog's search
+// expression. Limit the ID list per request to keep the URL short.
+func ClustersMatchingGateCondition(clusterIDs []string, condition string, connection *sdk.Connection) (map[string]bool, error) {
+	matching := make(map[string]bool)
+	for batch := range slices.Chunk(clusterIDs, 25) {
+		search := fmt.Sprintf("id in ('%s') and (%s)", strings.Join(batch, "', '"), condition)
+		response, err := connection.ClustersMgmt().V1().Clusters().List().
+			Search(search).Size(len(batch)).Parameter("fields", "id").Send()
+		if err != nil {
+			return nil, err
+		}
+		for _, cluster := range response.Items().Slice() {
+			matching[cluster.ID()] = true
+		}
+	}
+	return matching, nil
+}
+
+func AckVersionGate(cluster *csv1.Cluster, gate VersionGate, connection *sdk.Connection, dryRun bool) (*csv1.VersionGateAgreement, error) {
 	agreement, err := csv1.NewVersionGateAgreement().
-		VersionGate(csv1.NewVersionGate().Copy(gate)).
+		VersionGate(csv1.NewVersionGate().ID(gate.ID)).
 		Build()
 	if err != nil {
 		return nil, err
 	}
 
-	output.Log(dryRun, "Apply agreement for gate %s to cluster %s\n", gate.ID(), cluster.Name())
-	if !dryRun {
-		response, err := connection.ClustersMgmt().V1().
-			Clusters().Cluster(cluster.ID()).
-			GateAgreements().
-			Add().
-			Body(agreement).
-			Send()
-		if err != nil {
-			return nil, err
-		}
-
-		return response.Body(), nil
-	} else {
+	output.Log(dryRun, "Apply agreement for gate %s to cluster %s\n", gate.ID, cluster.Name())
+	if dryRun {
 		return agreement, nil
 	}
+	response, err := connection.ClustersMgmt().V1().Clusters().Cluster(cluster.ID()).
+		GateAgreements().Add().Body(agreement).Send()
+	if err != nil {
+		return nil, err
+	}
+	if status := response.Status(); status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("unexpected status %d acknowledging gate %s for cluster %s", status, gate.ID, cluster.Name())
+	}
+	if created := response.Body(); created != nil {
+		return created, nil
+	}
+	return agreement, nil
 }

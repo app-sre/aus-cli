@@ -26,7 +26,6 @@ import (
 	"github.com/app-sre/aus-cli/pkg/clusters"
 	"github.com/app-sre/aus-cli/pkg/ocm"
 	"github.com/app-sre/aus-cli/pkg/output"
-	"github.com/app-sre/aus-cli/pkg/versions"
 )
 
 var args struct {
@@ -74,27 +73,22 @@ func run(cmd *cobra.Command, argv []string) error {
 			return err
 		}
 	}
-	clusterInfos, err := clusters.ClusterInfosForOrganization(organizationId, "", true, connection)
+	clusterInfos, err := clusters.ClusterInfosForOrganization(organizationId, "", connection)
 	if err != nil {
 		return err
 	}
 	clusters.SortClusters(clusterInfos)
 
-	blockedVersions, err := be.ListBlockedVersionExpressions(args.organizationId)
+	blockedVersions, err := be.ListBlockedVersionExpressions(organizationId)
 	if err != nil {
 		return err
 	}
-	blockedVersionExpressions, err := versions.ParsedBlockedVersionExpressions(blockedVersions)
-	if err != nil {
-		return err
-	}
-
-	organization, err := ocm.GetOrganization(args.organizationId, connection)
+	organization, err := ocm.GetOrganization(organizationId, connection)
 	if err != nil {
 		return err
 	}
 
-	versionGates, err := ocm.GetVersionGates(connection)
+	pending, err := clusters.MissingGateAgreements(clusterInfos, "", connection)
 	if err != nil {
 		return err
 	}
@@ -111,24 +105,15 @@ func run(cmd *cobra.Command, argv []string) error {
 		w1.WriteString("Cluster Name\tCurrent Version\tGated version\tGate Description\tGate ID\tDocumentation\n")
 		w1.WriteString("------------\t---------------\t-------------\t----------------\t-------\t-------------\n")
 		for _, cluster := range clusterInfos {
-			if !cluster.STSEnabled() {
-				continue
+			for _, gate := range pending[cluster.Cluster.ID()] {
+				w1.WriteString("%s\t%s\t%s\t%s\t%s\t%s\n", cluster.Cluster.Name(), cluster.Cluster.Version().RawID(), gate.VersionRawIDPrefix, gate.Description, gate.ID, gate.DocumentationURL)
 			}
-			missingAgreements, err := cluster.MissingGateAgreements(blockedVersionExpressions, versionGates)
-			if err != nil {
-				return err
-			}
-			for _, gate := range missingAgreements {
-				w1.WriteString("%s\t%s\t%s\t%s\t%s\t%s\n", cluster.Cluster.Name(), cluster.Cluster.Version().RawID(), gate.VersionRawIDPrefix(), gate.Description(), gate.ID(), gate.DocumentationURL())
-			}
-
 		}
-
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Print(description)
-	return nil
+	_, err = fmt.Fprint(cmd.OutOrStdout(), description)
+	return err
 }
