@@ -9,7 +9,7 @@ RUN make build
 
 FROM base AS test
 # Official golangci-lint v2.3.0 image.
-COPY --from=docker.io/golangci/golangci-lint@sha256:67bf4b8b2d64faa4effe19cbda0c651c1c3b8099ea26ec2e09bc20a383d2daa4 /usr/bin/golangci-lint /bin/golangci-lint
+COPY --from=docker.io/golangci/golangci-lint@sha256:fbfcfd12a6f8d7f1b97b3362ca80fc2a244d46863148c73cb88e7793af96c481 /usr/bin/golangci-lint /bin/golangci-lint
 RUN golangci-lint run
 RUN make test
 
