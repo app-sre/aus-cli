@@ -84,7 +84,7 @@ spec:
         - name: output
         steps:
         - name: run-script
-          image: ghcr.io/goreleaser/goreleaser:v2.12.0@sha256:3d43fbf51d57caa2c8a80ac7586127a4f9381d9235356dbb0132c6ab50705fb2
+          image: ghcr.io/goreleaser/goreleaser:v2.20.6@sha256:c936fa7223dad39e2f0dfee643bfc14d14a55acc96ae8a7bc68f02633e24a223
           workingDir: $(workspaces.output.path)/source
           env:
           - name: GITHUB_TOKEN
